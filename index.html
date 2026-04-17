@@ -1,0 +1,648 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Upload, Clock, CheckCircle2, AlertCircle, LogOut, Settings, Users, ArrowRight, Download, Lock, Palette, Trash2, Smartphone, X } from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInWithCustomToken, signInAnonymously, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, doc, setDoc, updateDoc, onSnapshot, deleteDoc } from 'firebase/firestore';
+
+// Firebase 초기화 (Canvas 내장 환경 변수 활용)
+let app, auth, db, appId;
+try {
+  const firebaseConfig = {
+    apiKey: "AIzaSyAXEKmFKOVNB8cZank9khUfLQODzBUhBlM",
+    authDomain: "attendance-check-fa0cb.firebaseapp.com",
+    projectId: "attendance-check-fa0cb",
+    storageBucket: "attendance-check-fa0cb.firebasestorage.app",
+    messagingSenderId: "593138294374",
+    appId: "1:593138294374:web:7819265228855e932717a7",
+    measurementId: "G-C9QL4VH85K"
+  };
+  app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = getFirestore(app);
+  appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+} catch (error) {
+  console.warn("Firebase 설정이 없습니다. 로컬 모드로 동작합니다.");
+}
+
+// 디자인 테마 설정 프리셋
+const themes = {
+  blue: {
+    activeTab: 'text-blue-600 border-b-2 border-blue-600',
+    headerBg: 'bg-blue-600',
+    headerText: 'text-blue-100',
+    btnLight: 'bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 border-blue-200',
+    btnPrimary: 'bg-blue-600 hover:bg-blue-700 text-white',
+    badge: 'bg-blue-50 text-blue-800 border-blue-200',
+    text: 'text-blue-600'
+  },
+  emerald: {
+    activeTab: 'text-emerald-600 border-b-2 border-emerald-600',
+    headerBg: 'bg-emerald-600',
+    headerText: 'text-emerald-100',
+    btnLight: 'bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 border-emerald-200',
+    btnPrimary: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+    badge: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    text: 'text-emerald-600'
+  },
+  rose: {
+    activeTab: 'text-rose-600 border-b-2 border-rose-600',
+    headerBg: 'bg-rose-600',
+    headerText: 'text-rose-100',
+    btnLight: 'bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-700 border-rose-200',
+    btnPrimary: 'bg-rose-600 hover:bg-rose-700 text-white',
+    badge: 'bg-rose-50 text-rose-800 border-rose-200',
+    text: 'text-rose-600'
+  },
+  purple: {
+    activeTab: 'text-purple-600 border-b-2 border-purple-600',
+    headerBg: 'bg-purple-600',
+    headerText: 'text-purple-100',
+    btnLight: 'bg-purple-50 hover:bg-purple-600 hover:text-white text-purple-700 border-purple-200',
+    btnPrimary: 'bg-purple-600 hover:bg-purple-700 text-white',
+    badge: 'bg-purple-50 text-purple-800 border-purple-200',
+    text: 'text-purple-600'
+  },
+  dark: {
+    activeTab: 'text-gray-800 border-b-2 border-gray-800',
+    headerBg: 'bg-gray-800',
+    headerText: 'text-gray-300',
+    btnLight: 'bg-gray-100 hover:bg-gray-800 hover:text-white text-gray-800 border-gray-300',
+    btnPrimary: 'bg-gray-800 hover:bg-gray-900 text-white',
+    badge: 'bg-gray-100 text-gray-800 border-gray-300',
+    text: 'text-gray-800'
+  }
+};
+
+export default function AttendanceApp() {
+  // 모바일 접속 여부 감지 (URL 파라미터 ?action=checkin or checkout)
+  const urlParams = new URLSearchParams(window.location.search);
+  const mobileActionParam = urlParams.get('action'); 
+  const [mobileAction] = useState(mobileActionParam); // 'checkin', 'checkout' 또는 null
+
+  const [users, setUsers] = useState([]);
+  const [attendance, setAttendance] = useState([]);
+  const [activeTab, setActiveTab] = useState(mobileActionParam || 'checkin');
+  
+  const [useMockTime, setUseMockTime] = useState(false);
+  const [mockTimeStr, setMockTimeStr] = useState('09:50');
+
+  const [appStartTime, setAppStartTime] = useState('10:00');
+  const [appEndTime, setAppEndTime] = useState('12:00');
+
+  const [appTitle, setAppTitle] = useState('출석체크');
+  const [appTheme, setAppTheme] = useState('blue');
+  const [appUrl, setAppUrl] = useState(''); // 방문자 모바일 접속을 위한 배포용 URL
+  const [adminPassword, setAdminPassword] = useState('0000');
+  const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false);
+  const [loginPasswordInput, setLoginPasswordInput] = useState('');
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+
+  const [filterTitle, setFilterTitle] = useState('전체');
+
+  // Kiosk에서 방문자에게 보여줄 QR 모달 상태 ('checkin', 'checkout', null)
+  const [showKioskQR, setShowKioskQR] = useState(null);
+
+  const [firebaseUser, setFirebaseUser] = useState(null);
+  const currentTheme = themes[appTheme] || themes.blue;
+
+  // xlsx 라이브러리 동적 로드
+  useEffect(() => {
+    if (!window.XLSX) {
+      const script = document.createElement('script');
+      script.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+      script.async = true;
+      document.body.appendChild(script);
+    }
+  }, []);
+
+  // Firebase 인증
+  useEffect(() => {
+    if (!auth) return;
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          try { await signInWithCustomToken(auth, __initial_auth_token); } 
+          catch (e) { await signInAnonymously(auth); }
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) { console.error("Firebase Auth Error:", error.message); }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, setFirebaseUser);
+    return () => unsubscribe();
+  }, []);
+
+  // Firebase 구독
+  useEffect(() => {
+    if (!firebaseUser || !db) return;
+    const unsubSettings = onSnapshot(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config'), (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        if(data.appTitle) setAppTitle(data.appTitle);
+        if(data.appTheme) setAppTheme(data.appTheme);
+        if(data.appUrl !== undefined) setAppUrl(data.appUrl);
+        if(data.adminPassword) setAdminPassword(data.adminPassword);
+        if(data.appStartTime) setAppStartTime(data.appStartTime);
+        if(data.appEndTime) setAppEndTime(data.appEndTime);
+      }
+    });
+    const unsubUsers = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'users'), (snapshot) => {
+      setUsers(snapshot.docs.map(d => d.data()));
+    });
+    const unsubAttendance = onSnapshot(collection(db, 'artifacts', appId, 'public', 'data', 'attendance'), (snapshot) => {
+      setAttendance(snapshot.docs.map(d => d.data()));
+    });
+    return () => { unsubSettings(); unsubUsers(); unsubAttendance(); };
+  }, [firebaseUser]);
+
+  const updateSettingInDB = async (key, value) => {
+    if (db && firebaseUser) await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'settings', 'config'), { [key]: value }, { merge: true });
+  };
+
+  const [step, setStep] = useState('level'); // 'level', 'name', 'birthdate', 'gender', 'done', 'done_checkout'
+  const [selectedLevel, setSelectedLevel] = useState('');
+  const [selectedName, setSelectedName] = useState('');
+  const [selectedBirthdate, setSelectedBirthdate] = useState('');
+  const [checkedInUser, setCheckedInUser] = useState(null);
+  const [pendingUser, setPendingUser] = useState(null);
+  const [checkInStatus, setCheckInStatus] = useState('');
+  const [checkOutStatusStr, setCheckOutStatusStr] = useState('');
+
+  const getCurrentTime = () => {
+    if (useMockTime) {
+      const now = new Date();
+      const [hours, minutes] = mockTimeStr.split(':').map(Number);
+      now.setHours(hours, minutes, 0, 0);
+      return now;
+    }
+    return new Date();
+  };
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const wb = window.XLSX.read(evt.target.result, { type: 'binary' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const data = window.XLSX.utils.sheet_to_json(ws, { header: 1 });
+        const parsedUsers = [];
+        data.forEach((row, index) => {
+          if (index === 0 && (row[0] === '레벨' || row[0] === 'level')) return; 
+          if (row[0] && row[1]) {
+            parsedUsers.push({
+              id: `user_${Date.now()}_${index}`,
+              level: String(row[0]).trim(), name: String(row[1]).trim(),
+              birthdate: row[2] ? String(row[2]).trim() : '', gender: row[3] ? String(row[3]).trim() : ''
+            });
+          }
+        });
+        if (db && firebaseUser) parsedUsers.forEach(async (u) => await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users', u.id), u));
+        else setUsers(prev => [...prev, ...parsedUsers]);
+        alert(`${parsedUsers.length}명의 데이터가 업로드되었습니다.`);
+      } catch (error) { alert('엑셀 파일 오류. A~D열 형식을 확인해주세요.'); }
+    };
+    reader.readAsBinaryString(file);
+  };
+
+  const levels = useMemo(() => [...new Set(users.map(u => u.level))], [users]);
+  const filteredNames = useMemo(() => [...new Set(users.filter(u => u.level === selectedLevel).map(u => u.name))], [users, selectedLevel]);
+  const duplicatesByName = useMemo(() => users.filter(u => u.level === selectedLevel && u.name === selectedName), [users, selectedLevel, selectedName]);
+  const duplicatesByBirthdate = useMemo(() => duplicatesByName.filter(u => u.birthdate === selectedBirthdate), [duplicatesByName, selectedBirthdate]);
+
+  const uniqueTitles = useMemo(() => ['전체', ...new Set(attendance.map(a => a.appTitle || '기본 프로그램'))], [attendance]);
+  const filteredAttendance = useMemo(() => filterTitle === '전체' ? attendance : attendance.filter(a => (a.appTitle || '기본 프로그램') === filterTitle), [attendance, filterTitle]);
+
+  const processCheckIn = (user) => {
+    const now = getCurrentTime();
+    const [startH, startM] = appStartTime.split(':').map(Number);
+    const thresholdStart = new Date(now); thresholdStart.setHours(startH, startM, 0, 0);
+    const thresholdLate = new Date(thresholdStart); thresholdLate.setMinutes(thresholdStart.getMinutes() + 10);
+    let status = now > thresholdLate ? '지각' : '출석';
+
+    const newRecord = {
+      recordId: Date.now().toString(), userId: user.id, user: user,
+      checkInTime: now.toISOString(), checkOutTime: null, checkInStatus: status, checkOutStatus: null,
+      appTitle: appTitle 
+    };
+
+    if (db && firebaseUser) setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'attendance', newRecord.recordId), newRecord);
+    else setAttendance(prev => [...prev.filter(a => a.userId !== user.id), newRecord]); 
+    
+    setCheckedInUser(user); setCheckInStatus(status); setStep('done');
+    setTimeout(() => { resetKiosk(); }, 3000);
+  };
+
+  const processCheckOut = (record) => {
+    const now = getCurrentTime();
+    const [startH, startM] = appStartTime.split(':').map(Number);
+    const startDate = new Date(now); startDate.setHours(startH, startM, 0, 0);
+    const [endH, endM] = appEndTime.split(':').map(Number);
+    const endDate = new Date(now); endDate.setHours(endH, endM, 0, 0);
+    const thresholdHalf = new Date(startDate.getTime() + (endDate.getTime() - startDate.getTime()) / 2);
+
+    let outStatus = '';
+    if (now < thresholdHalf) outStatus = '출석인정안됨(50%미만)';
+    else if (now >= thresholdHalf && now < endDate) outStatus = '조퇴';
+    else outStatus = '정상퇴실';
+
+    if (db && firebaseUser) updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'attendance', record.recordId.toString()), { checkOutTime: now.toISOString(), checkOutStatus: outStatus });
+    else setAttendance(prev => prev.map(a => a.recordId === record.recordId ? { ...a, checkOutTime: now.toISOString(), checkOutStatus: outStatus } : a));
+    
+    setCheckedInUser(record.user);
+    setCheckOutStatusStr(outStatus);
+    setStep('done_checkout');
+    setTimeout(() => { resetKiosk(); }, 3000);
+  };
+
+  // 모바일 사용자 또는 Kiosk 사용자의 최종 액션 결정 핸들러
+  const handleTargetUserFound = (user) => {
+    if (activeTab === 'checkin') {
+      processCheckIn(user);
+    } else if (activeTab === 'checkout') {
+      const record = attendance.find(a => a.userId === user.id && !a.checkOutTime);
+      if (!record) {
+        alert('현재 출석 중인 기록이 없거나 이미 퇴실했습니다.');
+        resetKiosk();
+        return;
+      }
+      processCheckOut(record);
+    }
+  };
+
+  const handleLevelSelect = (level) => { setSelectedLevel(level); setStep('name'); };
+  const handleNameSelect = (name) => {
+    setSelectedName(name);
+    const matches = users.filter(u => u.level === selectedLevel && u.name === name);
+    if (matches.length === 1) setPendingUser(matches[0]);
+    else setStep('birthdate');
+  };
+  const handleBirthdateSelect = (birth) => {
+    setSelectedBirthdate(birth);
+    const matches = duplicatesByName.filter(u => u.birthdate === birth);
+    if (matches.length === 1) setPendingUser(matches[0]);
+    else setStep('gender');
+  };
+  const handleGenderSelect = (gender) => {
+    const matches = duplicatesByBirthdate.filter(u => u.gender === gender);
+    if (matches.length > 0) setPendingUser(matches[0]);
+    else { alert('일치하는 데이터가 없습니다.'); resetKiosk(); }
+  };
+
+  const resetKiosk = () => {
+    setStep('level'); setSelectedLevel(''); setSelectedName(''); setSelectedBirthdate('');
+    setCheckedInUser(null); setPendingUser(null);
+  };
+
+  const formatTime = (dateObj) => {
+    if (!dateObj) return '-';
+    return new Date(dateObj).toLocaleTimeString('ko-KR', { hour: '2-digit', minute:'2-digit', hour12: false });
+  };
+
+  const handleDeleteByTitle = async () => {
+    if (filterTitle === '전체') return alert('특정 프로그램 제목을 선택한 후 삭제해주세요.');
+    if (window.confirm(`'${filterTitle}' 프로그램의 출결 기록을 모두 삭제하시겠습니까?`)) {
+      const recordsToDelete = attendance.filter(a => (a.appTitle || '기본 프로그램') === filterTitle);
+      if (db && firebaseUser) for (const record of recordsToDelete) await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'attendance', record.recordId.toString()));
+      else setAttendance(prev => prev.filter(a => (a.appTitle || '기본 프로그램') !== filterTitle));
+      alert('삭제되었습니다.'); setFilterTitle('전체'); 
+    }
+  };
+
+  const handleDownloadExcel = () => {
+    if (users.length === 0 || filteredAttendance.length === 0) return alert('다운로드할 데이터가 없습니다.');
+    const exportData = users.map(user => {
+      const record = filteredAttendance.find(a => a.userId === user.id);
+      return {
+        '프로그램 제목': record ? (record.appTitle || '기본 프로그램') : (filterTitle !== '전체' ? filterTitle : '-'),
+        '레벨': user.level, '이름': user.name, '생년월일': user.birthdate, '성별': user.gender,
+        '입실 시간': record && record.checkInTime ? formatTime(record.checkInTime) : '-', '입실 상태': record ? record.checkInStatus : '미출석',
+        '퇴실 시간': record && record.checkOutTime ? formatTime(record.checkOutTime) : '-', '퇴실 상태': record && record.checkOutStatus ? record.checkOutStatus : '-'
+      };
+    });
+    const ws = window.XLSX.utils.json_to_sheet(exportData);
+    const wb = window.XLSX.utils.book_new(); window.XLSX.utils.book_append_sheet(wb, ws, "출결현황");
+    const today = new Date().toISOString().split('T')[0];
+    window.XLSX.writeFile(wb, filterTitle === '전체' ? `전체_출결현황_${today}.xlsx` : `${filterTitle}_출결현황_${today}.xlsx`);
+  };
+
+  // 공통 렌더링 - 사용자 선택 흐름 (키오스크 Checkin 및 모바일 전체)
+  const renderUserSelectionFlow = () => (
+    <div className="p-10 w-full min-h-[400px] flex flex-col justify-center items-center">
+      {users.length === 0 ? (
+        <div className="text-center text-gray-500">
+          <Users size={64} className="mx-auto mb-4 opacity-50" />
+          <p className="text-xl">관리자 탭에서 명단이 등록되지 않았습니다.</p>
+        </div>
+      ) : (
+        <>
+          {step === 'level' && (
+            <div className="w-full animate-fade-in flex flex-col items-center">
+              <h2 className="text-xl font-bold text-center mb-6 text-gray-800">본인의 소속(레벨)을 선택해주세요</h2>
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 w-full max-w-3xl">
+                {levels.map(lvl => (
+                  <button key={lvl} onClick={() => handleLevelSelect(lvl)} className={`text-xl font-bold py-6 rounded-xl border transition-all shadow-sm ${currentTheme.btnLight}`}>
+                    {lvl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {step === 'name' && (
+            <div className="w-full animate-fade-in flex flex-col items-center">
+              <div className="flex items-center justify-center space-x-2 text-gray-500 mb-6"><span className="font-semibold">{selectedLevel}</span> <ArrowRight size={16} /> <span>이름 선택</span></div>
+              <h2 className="text-2xl font-bold text-center mb-8 text-gray-800">본인의 이름을 선택해주세요</h2>
+              <div className="grid grid-cols-3 md:grid-cols-4 gap-4 w-full max-w-3xl">
+                {filteredNames.map(name => (
+                  <button key={name} onClick={() => handleNameSelect(name)} className={`bg-gray-50 hover:${currentTheme.headerBg} hover:text-white text-gray-800 text-xl font-bold py-6 rounded-xl border border-gray-200 transition-all shadow-sm`}>
+                    {name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          {step === 'birthdate' && (
+            <div className="w-full animate-fade-in flex flex-col items-center">
+              <h2 className="text-2xl font-bold text-center mb-2 text-gray-800">동명이인이 있습니다.</h2>
+              <p className="text-center text-gray-500 mb-8">본인의 생년월일을 선택해주세요.</p>
+              <div className="grid grid-cols-2 gap-4 w-full max-w-2xl">
+                {[...new Set(duplicatesByName.map(u => u.birthdate))].map(birth => (
+                  <button key={birth} onClick={() => handleBirthdateSelect(birth)} className="bg-orange-50 hover:bg-orange-500 hover:text-white text-orange-700 text-xl font-bold py-6 rounded-xl border border-orange-200 shadow-sm">{birth}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {step === 'gender' && (
+            <div className="w-full animate-fade-in flex flex-col items-center">
+              <h2 className="text-2xl font-bold text-center mb-2 text-gray-800">성별을 선택해주세요.</h2>
+              <div className="flex justify-center space-x-6 mt-8">
+                {[...new Set(duplicatesByBirthdate.map(u => u.gender))].map(gender => (
+                  <button key={gender} onClick={() => handleGenderSelect(gender)} className="w-40 bg-teal-50 hover:bg-teal-500 hover:text-white text-teal-700 text-2xl font-bold py-8 rounded-xl border border-teal-200 shadow-sm">{gender}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {step === 'done' && checkedInUser && (
+            <div className="text-center animate-bounce-in">
+              {checkInStatus === '지각' ? <AlertCircle size={80} className="mx-auto text-red-500 mb-4" /> : <CheckCircle2 size={80} className="mx-auto text-green-500 mb-4" />}
+              <h2 className="text-4xl font-extrabold text-gray-900 mb-2">{checkedInUser.name}님</h2>
+              <p className={`text-2xl font-bold mb-6 ${checkInStatus === '지각' ? 'text-red-600' : 'text-green-600'}`}>{checkInStatus} 처리되었습니다.</p>
+              <p className="text-gray-500 text-lg">출석 시간: {formatTime(getCurrentTime())}</p>
+            </div>
+          )}
+          {step === 'done_checkout' && checkedInUser && (
+            <div className="text-center animate-bounce-in">
+              <CheckCircle2 size={80} className={`mx-auto mb-4 ${currentTheme.text}`} />
+              <h2 className="text-4xl font-extrabold text-gray-900 mb-2">{checkedInUser.name}님</h2>
+              <p className={`text-2xl font-bold mb-6 ${currentTheme.text}`}>안전하게 퇴실 처리 되었습니다.</p>
+              <p className="text-gray-500 text-lg mb-2">상태: {checkOutStatusStr}</p>
+              <p className="text-gray-400 text-sm">퇴실 시간: {formatTime(getCurrentTime())}</p>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-gray-100 flex flex-col font-sans relative">
+      
+      {/* Kiosk 모드일 때만 네비게이션 헤더 노출 */}
+      {!mobileAction && (
+        <nav className="bg-white shadow-md p-4 flex justify-between items-center z-10 relative">
+          <div className="flex space-x-6">
+            <button onClick={() => { setActiveTab('checkin'); resetKiosk(); setIsAdminAuthenticated(false); }} className={`flex items-center space-x-2 text-lg font-bold pb-2 ${activeTab === 'checkin' ? currentTheme.activeTab : 'text-gray-500'}`}>
+              <CheckCircle2 size={24} /> <span>출석체크</span>
+            </button>
+            <button onClick={() => { setActiveTab('checkout'); resetKiosk(); setIsAdminAuthenticated(false); }} className={`flex items-center space-x-2 text-lg font-bold pb-2 ${activeTab === 'checkout' ? currentTheme.activeTab : 'text-gray-500'}`}>
+              <LogOut size={24} /> <span>퇴실처리</span>
+            </button>
+            <button onClick={() => { setActiveTab('admin'); }} className={`flex items-center space-x-2 text-lg font-bold pb-2 ${activeTab === 'admin' ? 'text-gray-900 border-b-2 border-gray-900' : 'text-gray-500'}`}>
+              <Settings size={24} /> <span>관리자 / 설정</span>
+            </button>
+          </div>
+          <div className={`flex items-center space-x-2 px-4 py-2 rounded-full font-mono text-xl font-semibold border ${currentTheme.badge}`}>
+            <Clock size={20} /><span>{formatTime(getCurrentTime())}</span>
+            {useMockTime && <span className="text-xs text-red-500 ml-2">(테스트 모드)</span>}
+          </div>
+        </nav>
+      )}
+
+      <main className={`flex-grow flex justify-center items-start ${mobileAction ? 'p-2 mt-4' : 'p-6'}`}>
+        
+        {/* 공통 본인 확인 팝업 */}
+        {pendingUser && (
+          <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4">
+            <div className="bg-white p-8 rounded-2xl shadow-2xl text-center max-w-sm w-full animate-bounce-in">
+              <div className={`inline-block px-4 py-1 rounded-full text-sm font-bold mb-4 ${currentTheme.badge}`}>{pendingUser.level}</div>
+              <h3 className="text-3xl font-extrabold text-gray-900 mb-2">{pendingUser.name}님</h3>
+              <p className="text-gray-600 mb-8 text-lg">본인이 맞습니까?</p>
+              <div className="flex space-x-4">
+                <button onClick={() => setPendingUser(null)} className="flex-1 py-4 bg-gray-200 hover:bg-gray-300 text-gray-800 rounded-xl font-bold text-lg">아니요</button>
+                <button onClick={() => { const u = pendingUser; setPendingUser(null); handleTargetUserFound(u); }} className={`flex-1 py-4 rounded-xl font-bold text-lg text-white shadow-md ${currentTheme.btnPrimary}`}>예, 맞습니다</button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ===================== 출석체크 탭 ===================== */}
+        {activeTab === 'checkin' && (
+          <div className="w-full max-w-4xl bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-200">
+            <div className={`${currentTheme.headerBg} p-6 text-white text-center relative`}>
+              <h1 className="text-3xl font-extrabold">{appTitle}</h1>
+              <p className={`${currentTheme.headerText} mt-2`}>
+                {mobileAction ? '본인 인증 후 출석을 완료해주세요.' : '방문자는 스마트폰으로 스캔하거나 화면을 터치해주세요.'}
+              </p>
+              {step !== 'level' && !step.includes('done') && (
+                <button onClick={resetKiosk} className="absolute top-6 left-6 bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg text-sm font-semibold transition">처음으로</button>
+              )}
+            </div>
+
+            {/* Kiosk 전용 QR 띄우기 버튼 */}
+            {!mobileAction && step === 'level' && users.length > 0 && (
+              <div className="w-full flex justify-center pt-8 border-b border-gray-100 pb-8 bg-gray-50">
+                <button 
+                  onClick={() => setShowKioskQR('checkin')}
+                  className={`max-w-md w-full mx-6 py-5 rounded-2xl font-extrabold text-xl flex justify-center items-center space-x-3 text-white shadow-lg transition-transform hover:scale-105 ${currentTheme.btnPrimary}`}
+                >
+                  <Smartphone size={28} /> <span>📱 방문자용 스캔 출석 QR 띄우기</span>
+                </button>
+              </div>
+            )}
+            
+            {renderUserSelectionFlow()}
+          </div>
+        )}
+
+        {/* ===================== 퇴실처리 탭 ===================== */}
+        {activeTab === 'checkout' && (
+          <div className="w-full max-w-5xl bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-200">
+            <div className={`${currentTheme.headerBg} p-6 text-white text-center relative`}>
+              <h1 className="text-3xl font-extrabold">{mobileAction ? '퇴실 처리' : '관리자 수동 퇴실 처리'}</h1>
+              <p className={`${currentTheme.headerText} mt-2`}>
+                {mobileAction ? '본인 인증 후 퇴실을 완료해주세요.' : '방문자 퇴실 스캔용 QR을 띄우거나 수동 퇴실하세요.'}
+              </p>
+              {mobileAction && step !== 'level' && !step.includes('done') && (
+                <button onClick={resetKiosk} className="absolute top-6 left-6 bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg text-sm font-semibold transition">처음으로</button>
+              )}
+            </div>
+            
+            {/* Mobile View: 본인 선택 플로우 제공 */}
+            {mobileAction ? (
+              renderUserSelectionFlow()
+            ) : (
+              /* Kiosk View: QR 띄우기 버튼 + 수동 퇴실 목록 */
+              <div className="p-8">
+                {step === 'done_checkout' ? (
+                  renderUserSelectionFlow()
+                ) : (
+                  <>
+                    <div className="flex justify-center mb-8 border-b border-gray-100 pb-8 bg-gray-50 rounded-xl p-4">
+                      <button 
+                        onClick={() => setShowKioskQR('checkout')}
+                        className="w-full max-w-md py-5 rounded-2xl font-extrabold text-xl flex justify-center items-center space-x-3 text-white bg-gray-800 hover:bg-gray-900 shadow-xl transition-transform hover:scale-105"
+                      >
+                        <Smartphone size={28} /> <span>📱 방문자용 스캔 퇴실 QR 띄우기</span>
+                      </button>
+                    </div>
+
+                    {attendance.filter(a => !a.checkOutTime).length === 0 ? (
+                      <div className="text-center text-gray-500 py-12"><p className="text-xl">현재 출석 중인 인원이 없습니다.</p></div>
+                    ) : (
+                      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                        {attendance.filter(a => !a.checkOutTime).map(record => (
+                          <div key={record.recordId} className="border border-gray-100 bg-white rounded-xl p-4 flex flex-col items-center shadow-sm">
+                            <span className={`text-xs font-bold px-2 py-1 rounded-full mb-2 ${currentTheme.badge}`}>{record.user.level}</span>
+                            <strong className="text-xl text-gray-800">{record.user.name}</strong>
+                            <button onClick={() => processCheckOut(record)} className={`mt-4 w-full font-bold py-2 rounded-lg transition ${currentTheme.btnLight}`}>수동 퇴실</button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ===================== 관리자/설정 탭 ===================== */}
+        {activeTab === 'admin' && !isAdminAuthenticated && !mobileAction && (
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden border border-gray-200 mt-20">
+            <div className="bg-gray-800 p-6 text-white text-center"><Lock size={48} className="mx-auto mb-4 text-gray-300" /><h2 className="text-2xl font-bold">관리자 인증</h2></div>
+            <form onSubmit={(e) => { e.preventDefault(); if (loginPasswordInput === adminPassword) setIsAdminAuthenticated(true); else alert('비밀번호 불일치'); }} className="p-8 flex flex-col space-y-4">
+              <input type="password" placeholder="비밀번호" value={loginPasswordInput} onChange={(e) => setLoginPasswordInput(e.target.value)} className="border border-gray-300 rounded-xl px-4 py-3 text-center text-lg font-bold" autoFocus />
+              <button type="submit" className="w-full bg-gray-800 text-white font-bold py-3 rounded-xl">접속하기</button>
+            </form>
+          </div>
+        )}
+
+        {activeTab === 'admin' && isAdminAuthenticated && !mobileAction && (
+          <div className="w-full max-w-5xl flex flex-col space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              
+              <div className="flex flex-col space-y-6">
+                <div className="bg-white p-6 rounded-2xl shadow-md border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-800 flex items-center mb-4"><Upload className="mr-2" /> 명단 업로드</h3>
+                  <input type="file" accept=".xlsx, .xls, .csv" onChange={handleFileUpload} className="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:bg-blue-50 file:text-blue-700" />
+                  <div className="mt-4 text-right text-gray-500 text-sm">등록 인원: <strong>{users.length}명</strong></div>
+                </div>
+
+                <div className="bg-white p-6 rounded-2xl shadow-md border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-800 flex items-center mb-4"><Settings className="mr-2" /> 시스템 설정</h3>
+                  <div className="space-y-4">
+                    <div>
+                      <span className="font-semibold text-gray-700 block mb-1">앱 배포 주소 (QR 연동용)</span>
+                      <input type="text" value={appUrl} onChange={(e) => { setAppUrl(e.target.value); updateSettingInDB('appUrl', e.target.value); }} placeholder="https://..." className="w-full border border-gray-300 rounded-lg px-3 py-2" />
+                      <p className="text-xs text-gray-500 mt-1">* Vercel 등 배포된 링크를 입력하세요. 비워두면 현재 주소가 사용됩니다.</p>
+                    </div>
+                    <div>
+                      <span className="font-semibold text-gray-700 block mb-1">프로그램 제목</span>
+                      <input type="text" value={appTitle} onChange={(e) => { setAppTitle(e.target.value); updateSettingInDB('appTitle', e.target.value); }} className="w-full border border-gray-300 rounded-lg px-3 py-2" />
+                    </div>
+                    <div>
+                      <span className="font-semibold text-gray-700 flex items-center mb-2"><Palette className="w-4 h-4 mr-1" /> 테마 색상</span>
+                      <div className="flex space-x-2">
+                        {[{ id: 'blue', color: 'bg-blue-600' }, { id: 'emerald', color: 'bg-emerald-600' }, { id: 'rose', color: 'bg-rose-600' }, { id: 'purple', color: 'bg-purple-600' }, { id: 'dark', color: 'bg-gray-800' }].map(theme => (
+                          <button key={theme.id} onClick={() => { setAppTheme(theme.id); updateSettingInDB('appTheme', theme.id); }} className={`w-8 h-8 rounded-full ${theme.color} ${appTheme === theme.id ? 'ring-4 ring-gray-400 scale-110' : 'opacity-50'}`} />
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="font-semibold text-gray-700 block mb-1">비밀번호 변경</span>
+                      <div className="flex space-x-2">
+                        <input type="password" value={newPasswordInput} onChange={(e) => setNewPasswordInput(e.target.value)} className="flex-1 border border-gray-300 rounded-lg px-3 py-2" />
+                        <button onClick={() => { if(newPasswordInput) { if (db) updateSettingInDB('adminPassword', newPasswordInput); else setAdminPassword(newPasswordInput); setNewPasswordInput(''); alert('변경 완료'); } }} className="bg-gray-800 text-white px-4 py-2 rounded-lg">변경</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-col space-y-6">
+                <div className="bg-white p-6 rounded-2xl shadow-md border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-800 flex items-center mb-4"><Settings className="mr-2" /> 시간 설정</h3>
+                  <div className="space-y-4">
+                    <div className="flex justify-between"><span className="font-semibold text-gray-700">시작 시간</span><input type="time" value={appStartTime} onChange={(e) => { setAppStartTime(e.target.value); updateSettingInDB('appStartTime', e.target.value); }} className="border rounded-lg px-3 py-2" /></div>
+                    <div className="flex justify-between"><span className="font-semibold text-gray-700">종료 시간</span><input type="time" value={appEndTime} onChange={(e) => { setAppEndTime(e.target.value); updateSettingInDB('appEndTime', e.target.value); }} className="border rounded-lg px-3 py-2" /></div>
+                  </div>
+                </div>
+                <div className="bg-white p-6 rounded-2xl shadow-md border border-gray-200">
+                  <h3 className="text-xl font-bold text-gray-800 flex items-center mb-4"><Clock className="mr-2" /> 시뮬레이션</h3>
+                  <div className="flex items-center space-x-4">
+                    <label className="flex items-center space-x-2 cursor-pointer"><input type="checkbox" checked={useMockTime} onChange={(e) => setUseMockTime(e.target.checked)} className="w-5 h-5" /><span>테스트 켜기</span></label>
+                    <input type="time" value={mockTimeStr} onChange={(e) => setMockTimeStr(e.target.value)} disabled={!useMockTime} className="border rounded-lg px-3 py-2 disabled:bg-gray-100" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl shadow-md border border-gray-200 mt-6">
+              <div className="flex justify-between mb-4">
+                <h3 className="text-xl font-bold text-gray-800">출결 현황</h3>
+                <div className="flex gap-2">
+                  <select value={filterTitle} onChange={(e) => setFilterTitle(e.target.value)} className="border rounded-lg px-3 py-2 text-sm">{uniqueTitles.map(t => ( <option key={t} value={t}>{t}</option> ))}</select>
+                  {filterTitle !== '전체' && <button onClick={handleDeleteByTitle} className="bg-red-50 text-red-600 px-3 py-2 rounded-lg text-sm font-bold flex items-center"><Trash2 size={16} /> 삭제</button>}
+                  <button onClick={handleDownloadExcel} className="bg-green-600 text-white px-4 py-2 rounded-lg text-sm font-bold flex items-center"><Download size={16} /> 다운로드</button>
+                </div>
+              </div>
+              <table className="w-full text-left text-sm"><thead className="bg-gray-100 text-gray-600"><tr>{filterTitle==='전체'&&<th className="p-3">프로그램</th>}<th className="p-3">이름</th><th className="p-3">입실</th><th className="p-3">상태</th><th className="p-3">퇴실</th><th className="p-3">상태</th></tr></thead><tbody>{filteredAttendance.map(r=>(<tr key={r.recordId} className="border-b">{filterTitle==='전체'&&<td className="p-3 text-xs">{r.appTitle||'기본'}</td>}<td className="p-3 font-bold">{r.user.name} ({r.user.level})</td><td className="p-3">{formatTime(r.checkInTime)}</td><td className="p-3">{r.checkInStatus}</td><td className="p-3">{formatTime(r.checkOutTime)}</td><td className="p-3">{r.checkOutStatus||'-'}</td></tr>))}</tbody></table>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* ===================== 대표 화면 QR코드 전시 모달 ===================== */}
+      {showKioskQR && (
+        <div className="fixed inset-0 bg-black/90 flex flex-col items-center justify-center z-[100] p-4 backdrop-blur-sm animate-fade-in">
+          <button onClick={() => setShowKioskQR(null)} className="absolute top-6 right-6 text-white hover:text-gray-300 p-2"><X size={40} /></button>
+          
+          <div className="bg-white p-12 rounded-[2rem] w-full max-w-xl text-center shadow-2xl flex flex-col items-center">
+            <h2 className={`text-4xl font-extrabold mb-4 ${currentTheme.text}`}>
+              {showKioskQR === 'checkin' ? '출석체크 QR코드' : '퇴실처리 QR코드'}
+            </h2>
+            <p className="text-gray-600 mb-8 text-xl font-semibold">스마트폰 기본 카메라로 스캔해주세요.</p>
+            
+            {/* Vercel 등 배포 주소가 설정되어 있으면 사용, 없으면 현재 주소 사용 */}
+            <img 
+              src={`https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=${encodeURIComponent((appUrl || window.location.href.split('?')[0]) + '?action=' + showKioskQR)}`} 
+              alt="모바일 QR 접속" 
+              className="w-80 h-80 border-[8px] border-gray-100 shadow-md rounded-2xl mb-8"
+            />
+            
+            <p className="text-gray-400 text-sm">화면을 닫으려면 우측 상단의 X 버튼을 누르세요.</p>
+          </div>
+        </div>
+      )}
+
+      <style dangerouslySetInnerHTML={{__html: `
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes bounceIn { 0% { opacity: 0; transform: scale(0.8); } 50% { opacity: 1; transform: scale(1.05); } 100% { transform: scale(1); } }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out forwards; }
+        .animate-bounce-in { animation: bounceIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; }
+      `}} />
+    </div>
+  );
+}
